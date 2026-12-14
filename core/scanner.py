@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Callable
 
 from core.file_classifier import classify_file
+from utils.safety import is_protected_path, is_symbolic_link_or_junction
 
 
 def scan_folder(
@@ -16,6 +17,8 @@ def scan_folder(
 
     if not folder.exists() or not folder.is_dir():
         raise ValueError("Please select a valid folder.")
+    if is_protected_path(folder):
+        raise ValueError("Protected system or application directories cannot be scanned.")
 
     results = []
 
@@ -37,6 +40,7 @@ def scan_folder(
             name for name in dirs
             if name.lower() not in excluded_names
             and not name.startswith(".")
+            and not is_symbolic_link_or_junction(Path(root) / name)
         ]
 
         for filename in files:

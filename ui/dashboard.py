@@ -18,6 +18,13 @@ from core.storage_analyzer import analyze_storage, format_size
 from database.db_manager import log_activity, get_recent_activity
 from utils.safety import quarantine_file
 from workers.operation_worker import OperationWorker
+from recovery.quarantine_manager import (
+    quarantine_file_recovery,
+    get_quarantine_records,
+)
+from recovery.restore_manager import restore_quarantined_file
+from recovery.operation_journal import get_recent_operations
+from core.organizer import undo_organization
 
 
 class Dashboard(QWidget):
@@ -199,6 +206,38 @@ class Dashboard(QWidget):
 
         self.tabs.addTab(activity_page, "Activity")
 
+        recovery_page = QWidget()
+        recovery_layout = QVBoxLayout(recovery_page)
+
+        self.quarantine_table = QTableWidget(0, 5)
+        self.quarantine_table.setHorizontalHeaderLabels([
+            "Quarantine ID", "Original Path", "Quarantine Path",
+            "Time", "Size"
+        ])
+        self.quarantine_table.horizontalHeader().setSectionResizeMode(
+            QHeaderView.ResizeMode.Stretch
+        )
+        self.quarantine_table.setSelectionBehavior(
+            QAbstractItemView.SelectionBehavior.SelectRows
+        )
+        recovery_layout.addWidget(self.quarantine_table)
+
+        recovery_buttons = QHBoxLayout()
+        self.restore_button = QPushButton("Restore Selected")
+        self.restore_button.clicked.connect(self.restore_selected_quarantine)
+        self.undo_button = QPushButton("Undo Organization")
+        self.undo_button.clicked.connect(self.undo_last_organization)
+        refresh_recovery = QPushButton("Refresh")
+        refresh_recovery.clicked.connect(self.refresh_recovery)
+        recovery_buttons.addWidget(self.restore_button)
+        recovery_buttons.addWidget(self.undo_button)
+        recovery_buttons.addWidget(refresh_recovery)
+        recovery_layout.addLayout(recovery_buttons)
+
+        self.recovery_status = QLabel("Ready.")
+        recovery_layout.addWidget(self.recovery_status)
+        self.tabs.addTab(recovery_page, "Quarantine & Recovery")
+
         main_layout.addWidget(self.tabs)
 
         # Organization controls
@@ -227,6 +266,7 @@ class Dashboard(QWidget):
         main_layout.addLayout(progress_layout)
 
         self.refresh_activity()
+        self.refresh_recovery()
 
     def select_folder(self):
 
@@ -593,32 +633,177 @@ class Dashboard(QWidget):
         if answer != QMessageBox.StandardButton.Yes:
             return
 
+        if not self.start_worker_guard("quarantine"):
+            return
+
+        worker = OperationWorker(
+            lambda progress, cancel:
+            self._quarantine_items(selected, progress, cancel)
+        )
+        worker.progress.connect(self.update_progress)
+        worker.finished_with_result.connect(self.on_quarantine_finished)
+        worker.failed.connect(self.on_worker_failed)
+        worker.finished.connect(self.clear_active_worker)
+        self.active_worker = worker
+        self.cancel_button.setEnabled(True)
+        worker.start()
+
+    def _quarantine_items(self, selected, progress_callback, cancel_event):
         moved = 0
-        failed = 0
-
-        for item in selected:
+        failed = []
+        total = len(selected)
+        for index, item in enumerate(selected, start=1):
+            if cancel_event.is_set():
+                break
             try:
-                quarantine_file(
-                    item["path"],
-                    self.root_folder
-                )
+                quarantine_file_recovery(item["path"], self.root_folder)
                 moved += 1
-
             except (OSError, ValueError) as error:
-                print(f"Quarantine error: {error}")
-                failed += 1
+                failed.append(str(error))
+            finally:
+                progress_callback(
+                    index,
+                    total,
+                    f"Quarantined {moved} of {total} selected files",
+                )
+        return moved, failed
 
+    def on_quarantine_finished(self, result):
+        moved, failed = result
         log_activity(
             "Quarantine",
-            f"Moved {moved} files. Failed: {failed}"
+            f"Moved {moved} files. Failed: {len(failed)}",
         )
-
-        self.scan_files()
-
+        self.refresh_activity()
+        self.refresh_recovery()
         QMessageBox.information(
             self,
             "Quarantine Complete",
-            f"Moved: {moved}\nFailed: {failed}"
+            f"Moved: {moved}\nFailed: {len(failed)}",
+        )
+        if moved:
+            QTimer.singleShot(100, self.scan_files)
+
+    def refresh_recovery(self):
+        records = get_quarantine_records()
+        self.quarantine_table.setRowCount(0)
+        for record in records:
+            row = self.quarantine_table.rowCount()
+            self.quarantine_table.insertRow(row)
+            values = [
+                record[0],
+                record[1],
+                record[2],
+                record[3],
+                format_size(record[6] or 0),
+            ]
+            for column, value in enumerate(values):
+                self.quarantine_table.setItem(
+                    row, column, QTableWidgetItem(str(value))
+                )
+        self.recovery_status.setText(
+            f"{len(records)} quarantined file(s)."
+        )
+
+    def restore_selected_quarantine(self):
+        rows = self.quarantine_table.selectionModel().selectedRows()
+        if not rows:
+            QMessageBox.information(
+                self,
+                "Nothing Selected",
+                "Select a quarantined file to restore.",
+            )
+            return
+
+        quarantine_ids = [
+            self.quarantine_table.item(row.row(), 0).text()
+            for row in rows
+            if self.quarantine_table.item(row.row(), 0)
+        ]
+        if not self.start_worker_guard("restore"):
+            return
+
+        worker = OperationWorker(
+            lambda progress, cancel:
+            self._restore_items(quarantine_ids, progress, cancel)
+        )
+        worker.progress.connect(self.update_progress)
+        worker.finished_with_result.connect(self.on_restore_finished)
+        worker.failed.connect(self.on_worker_failed)
+        worker.finished.connect(self.clear_active_worker)
+        self.active_worker = worker
+        self.cancel_button.setEnabled(True)
+        worker.start()
+
+    def _restore_items(self, quarantine_ids, progress_callback, cancel_event):
+        restored = 0
+        failed = []
+        total = len(quarantine_ids)
+        for index, quarantine_id in enumerate(quarantine_ids, start=1):
+            if cancel_event.is_set():
+                break
+            try:
+                restore_quarantined_file(quarantine_id)
+                restored += 1
+            except (OSError, ValueError) as error:
+                failed.append(str(error))
+            finally:
+                progress_callback(
+                    index,
+                    total,
+                    f"Restored {restored} of {total} quarantined files",
+                )
+        return restored, failed
+
+    def on_restore_finished(self, result):
+        restored, failed = result
+        log_activity(
+            "Restore",
+            f"Restored {restored} files. Failed: {len(failed)}",
+        )
+        self.refresh_activity()
+        self.refresh_recovery()
+        QMessageBox.information(
+            self,
+            "Restore Complete",
+            f"Restored: {restored}\nFailed: {len(failed)}",
+        )
+
+    def undo_last_organization(self):
+        answer = QMessageBox.question(
+            self,
+            "Undo Organization",
+            "Restore recently organized files to their original locations?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if not self.start_worker_guard("undo"):
+            return
+
+        worker = OperationWorker(
+            lambda progress, cancel:
+            undo_organization()
+        )
+        worker.progress.connect(self.update_progress)
+        worker.finished_with_result.connect(self.on_undo_finished)
+        worker.failed.connect(self.on_worker_failed)
+        worker.finished.connect(self.clear_active_worker)
+        self.active_worker = worker
+        self.cancel_button.setEnabled(True)
+        worker.start()
+
+    def on_undo_finished(self, result):
+        log_activity(
+            "Undo Organization",
+            f"Restored {result['restored']} files",
+        )
+        self.refresh_activity()
+        QMessageBox.information(
+            self,
+            "Undo Organization",
+            f"Restored: {result['restored']}\n"
+            f"Could not undo: {len(result['failed'])}",
         )
 
     def refresh_activity(self):

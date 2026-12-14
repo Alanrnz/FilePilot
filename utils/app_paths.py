@@ -15,13 +15,19 @@ APP_DATA = Path(local_app_data) / APP_NAME
 DATABASE_DIR = APP_DATA / "database"
 QUARANTINE_DIR = APP_DATA / "quarantine"
 LOG_DIR = APP_DATA / "logs"
+CACHE_DIR = APP_DATA / "cache"
+AI_MODELS_DIR = APP_DATA / "ai_models"
+BACKUP_DIR = APP_DATA / "backups"
 
 
 def initialize_app_directories():
     for directory in (
         DATABASE_DIR,
         QUARANTINE_DIR,
-        LOG_DIR
+        LOG_DIR,
+        CACHE_DIR,
+        AI_MODELS_DIR,
+        BACKUP_DIR,
     ):
         directory.mkdir(parents=True, exist_ok=True)
 
