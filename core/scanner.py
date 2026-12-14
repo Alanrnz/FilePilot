@@ -1,11 +1,17 @@
 
 import os
+import threading
 from pathlib import Path
+from typing import Callable
 
 from core.file_classifier import classify_file
 
 
-def scan_folder(folder_path):
+def scan_folder(
+    folder_path,
+    cancel_event: threading.Event | None = None,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+):
     folder = Path(folder_path).resolve()
 
     if not folder.exists() or not folder.is_dir():
@@ -20,7 +26,12 @@ def scan_folder(folder_path):
         "$recycle.bin"
     }
 
+    processed = 0
+
     for root, dirs, files in os.walk(folder):
+        if cancel_event and cancel_event.is_set():
+            break
+
         # Skip managed and protected folders.
         dirs[:] = [
             name for name in dirs
@@ -29,6 +40,9 @@ def scan_folder(folder_path):
         ]
 
         for filename in files:
+            if cancel_event and cancel_event.is_set():
+                break
+
             file_path = Path(root) / filename
 
             try:
@@ -50,5 +64,13 @@ def scan_folder(folder_path):
 
             except (PermissionError, OSError):
                 continue
+            finally:
+                processed += 1
+                if progress_callback:
+                    progress_callback(
+                        processed,
+                        0,
+                        f"Scanned {processed} files",
+                    )
 
     return results

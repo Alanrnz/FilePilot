@@ -6,10 +6,10 @@ from PySide6.QtWidgets import (
     QPushButton, QLabel, QLineEdit,
     QFileDialog, QTableWidget, QTableWidgetItem,
     QMessageBox, QTabWidget, QHeaderView,
-    QAbstractItemView
+    QAbstractItemView, QProgressBar
 )
 
-from PySide6.QtCore import Qt
+from PySide6.QtCore import Qt, QTimer
 
 from core.scanner import scan_folder
 from core.organizer import organize_files
@@ -17,6 +17,7 @@ from core.duplicate_finder import find_duplicates
 from core.storage_analyzer import analyze_storage, format_size
 from database.db_manager import log_activity, get_recent_activity
 from utils.safety import quarantine_file
+from workers.operation_worker import OperationWorker
 
 
 class Dashboard(QWidget):
@@ -27,6 +28,7 @@ class Dashboard(QWidget):
         self.root_folder = ""
         self.files = []
         self.duplicates = []
+        self.active_worker = None
 
         self.setWindowTitle("FilePilot - File Organizer")
         self.resize(1050, 700)
@@ -213,6 +215,17 @@ class Dashboard(QWidget):
         self.status_label = QLabel("Ready.")
         main_layout.addWidget(self.status_label)
 
+        progress_layout = QHBoxLayout()
+        self.progress_bar = QProgressBar()
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(0)
+        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button.setEnabled(False)
+        self.cancel_button.clicked.connect(self.cancel_active_operation)
+        progress_layout.addWidget(self.progress_bar)
+        progress_layout.addWidget(self.cancel_button)
+        main_layout.addLayout(progress_layout)
+
         self.refresh_activity()
 
     def select_folder(self):
@@ -249,36 +262,77 @@ class Dashboard(QWidget):
             )
             return
 
-        try:
-            self.root_folder = str(Path(folder).resolve())
+        if not self.start_worker_guard("scan"):
+            return
 
-            self.status_label.setText("Scanning files...")
-            self.files = scan_folder(self.root_folder)
+        self.root_folder = str(Path(folder).resolve())
+        self.status_label.setText("Scanning files...")
+        self.progress_bar.setRange(0, 0)
 
-            self.populate_files_table()
-            self.update_storage()
-            self.duplicates = []
-            self.duplicate_table.setRowCount(0)
-            self.duplicate_count.setText(
-                "Duplicate groups: 0"
+        worker = OperationWorker(
+            lambda progress, cancel:
+            scan_folder(self.root_folder, cancel, progress)
+        )
+        worker.progress.connect(self.update_progress)
+        worker.finished_with_result.connect(self.on_scan_finished)
+        worker.failed.connect(self.on_worker_failed)
+        worker.finished.connect(self.clear_active_worker)
+
+        self.active_worker = worker
+        self.cancel_button.setEnabled(True)
+        worker.start()
+
+    def start_worker_guard(self, operation_name):
+        if self.active_worker is not None and self.active_worker.isRunning():
+            QMessageBox.warning(
+                self,
+                "Operation In Progress",
+                f"A {operation_name} operation is ready to start, but another "
+                "operation is still running. Please cancel it or wait.",
             )
+            return False
+        return True
 
-            log_activity(
-                "Folder Scan",
-                f"Scanned {self.root_folder}: "
-                f"{len(self.files)} files"
-            )
+    def update_progress(self, processed, total, message):
+        if total > 0:
+            self.progress_bar.setRange(0, total)
+            self.progress_bar.setValue(processed)
+        else:
+            self.progress_bar.setRange(0, 0)
+        self.status_label.setText(message)
 
-            self.refresh_activity()
+    def cancel_active_operation(self):
+        if self.active_worker is not None:
+            self.active_worker.cancel()
+            self.status_label.setText("Cancellation requested. Finishing safely...")
+            self.cancel_button.setEnabled(False)
 
-            self.status_label.setText(
-                f"Scan completed: {len(self.files)} files found."
-            )
+    def clear_active_worker(self):
+        self.active_worker = None
+        self.cancel_button.setEnabled(False)
+        self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(100)
 
-        except (ValueError, OSError) as error:
-            QMessageBox.critical(
-                self, "Scan Error", str(error)
-            )
+    def on_worker_failed(self, message):
+        QMessageBox.critical(self, "Operation Error", message)
+        self.status_label.setText(f"Error: {message}")
+
+    def on_scan_finished(self, files):
+        self.files = files
+        self.populate_files_table()
+        self.update_storage()
+        self.duplicates = []
+        self.duplicate_table.setRowCount(0)
+        self.duplicate_count.setText("Duplicate groups: 0")
+
+        log_activity(
+            "Folder Scan",
+            f"Scanned {self.root_folder}: {len(self.files)} files",
+        )
+        self.refresh_activity()
+        self.status_label.setText(
+            f"Scan completed: {len(self.files)} files found."
+        )
 
     def populate_files_table(self):
 
@@ -360,32 +414,43 @@ class Dashboard(QWidget):
         if answer != QMessageBox.StandardButton.Yes:
             return
 
-        try:
-            self.status_label.setText("Organizing files...")
+        if not self.start_worker_guard("organization"):
+            return
 
-            count, failed = organize_files(
+        self.status_label.setText("Organizing files...")
+        worker = OperationWorker(
+            lambda progress, cancel:
+            organize_files(
                 self.files,
-                self.root_folder
+                self.root_folder,
+                cancel,
+                progress,
             )
+        )
+        worker.progress.connect(self.update_progress)
+        worker.finished_with_result.connect(self.on_organization_finished)
+        worker.failed.connect(self.on_worker_failed)
+        worker.finished.connect(self.clear_active_worker)
 
-            log_activity(
-                "Organization",
-                f"Moved {count} files. Failed: {len(failed)}"
-            )
+        self.active_worker = worker
+        self.cancel_button.setEnabled(True)
+        worker.start()
 
-            self.scan_files()
-
-            QMessageBox.information(
-                self,
-                "Organization Complete",
-                f"Successfully organized: {count}\n"
-                f"Failed: {len(failed)}"
-            )
-
-        except (ValueError, OSError) as error:
-            QMessageBox.critical(
-                self, "Organization Error", str(error)
-            )
+    def on_organization_finished(self, result):
+        count, failed = result
+        log_activity(
+            "Organization",
+            f"Moved {count} files. Failed: {len(failed)}",
+        )
+        self.status_label.setText(
+            f"Organization complete: {count} moved, {len(failed)} failed."
+        )
+        QMessageBox.information(
+            self,
+            "Organization Complete",
+            f"Successfully organized: {count}\nFailed: {len(failed)}",
+        )
+        QTimer.singleShot(100, self.scan_files)
 
     def scan_duplicates(self):
 

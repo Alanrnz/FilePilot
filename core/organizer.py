@@ -1,6 +1,8 @@
 
 import shutil
+import threading
 from pathlib import Path
+from typing import Callable
 
 from core.file_classifier import classify_file
 
@@ -26,13 +28,23 @@ def unique_destination(destination):
         counter += 1
 
 
-def organize_files(file_paths, root_folder):
+def organize_files(
+    file_paths,
+    root_folder,
+    cancel_event: threading.Event | None = None,
+    progress_callback: Callable[[int, int, str], None] | None = None,
+):
     root = Path(root_folder).resolve()
 
     organized = 0
     failed = []
 
-    for item in file_paths:
+    total = len(file_paths)
+
+    for index, item in enumerate(file_paths, start=1):
+        if cancel_event and cancel_event.is_set():
+            break
+
         try:
             source = Path(item["path"]).resolve()
 
@@ -69,5 +81,13 @@ def organize_files(file_paths, root_folder):
 
         except (PermissionError, OSError, ValueError):
             failed.append(item["path"])
+
+        finally:
+            if progress_callback:
+                progress_callback(
+                    index,
+                    total,
+                    f"Processed {index} of {total} files",
+                )
 
     return organized, failed
