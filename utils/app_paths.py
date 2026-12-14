@@ -4,9 +4,13 @@ from pathlib import Path
 
 APP_NAME = "FilePilot"
 
-APP_DATA = Path(
-    os.environ["LOCALAPPDATA"]
-) / APP_NAME
+local_app_data = os.environ.get("LOCALAPPDATA")
+if not local_app_data:
+    local_app_data = str(
+        Path.home() / "AppData" / "Local"
+    )
+
+APP_DATA = Path(local_app_data) / APP_NAME
 
 DATABASE_DIR = APP_DATA / "database"
 QUARANTINE_DIR = APP_DATA / "quarantine"

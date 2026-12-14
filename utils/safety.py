@@ -2,12 +2,13 @@
 import shutil
 from pathlib import Path
 
+from utils.app_paths import get_quarantine_path
+
 
 def quarantine_file(file_path, root_folder):
     source = Path(file_path).resolve()
     root = Path(root_folder).resolve()
-
-    quarantine = root / "quarantine"
+    quarantine = get_quarantine_path()
 
     if not source.is_file():
         raise ValueError("File does not exist.")

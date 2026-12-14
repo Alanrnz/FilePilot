@@ -461,34 +461,37 @@ class Dashboard(QWidget):
             )
             return
 
-        self.status_label.setText(
-            "Checking file contents..."
+        if not self.start_worker_guard("duplicate"):
+            return
+
+        self.status_label.setText("Checking file contents...")
+        worker = OperationWorker(
+            lambda progress, cancel:
+            find_duplicates(self.files, cancel, progress)
         )
+        worker.progress.connect(self.update_progress)
+        worker.finished_with_result.connect(self.on_duplicate_finished)
+        worker.failed.connect(self.on_worker_failed)
+        worker.finished.connect(self.clear_active_worker)
 
-        try:
-            self.duplicates = find_duplicates(self.files)
+        self.active_worker = worker
+        self.cancel_button.setEnabled(True)
+        worker.start()
 
-            self.populate_duplicates()
-
-            self.duplicate_count.setText(
-                f"Duplicate groups: {len(self.duplicates)}"
-            )
-
-            self.status_label.setText(
-                f"Found {len(self.duplicates)} duplicate groups."
-            )
-
-            log_activity(
-                "Duplicate Scan",
-                f"Found {len(self.duplicates)} duplicate groups."
-            )
-
-            self.refresh_activity()
-
-        except (OSError, ValueError) as error:
-            QMessageBox.critical(
-                self, "Duplicate Scan Error", str(error)
-            )
+    def on_duplicate_finished(self, duplicates):
+        self.duplicates = duplicates
+        self.populate_duplicates()
+        self.duplicate_count.setText(
+            f"Duplicate groups: {len(self.duplicates)}"
+        )
+        self.status_label.setText(
+            f"Found {len(self.duplicates)} duplicate groups."
+        )
+        log_activity(
+            "Duplicate Scan",
+            f"Found {len(self.duplicates)} duplicate groups.",
+        )
+        self.refresh_activity()
 
     def populate_duplicates(self):
 
