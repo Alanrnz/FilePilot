@@ -17,3 +17,4 @@ FilePilot-Test/
 .env
 .idea/
 .vscode/
+release/
